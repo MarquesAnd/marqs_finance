@@ -119,6 +119,21 @@ nav.bottom{display:none}
 .toast.on{opacity:1;transform:translateX(-50%)}
 .skel{background:linear-gradient(90deg,var(--panel2) 25%,var(--border) 50%,var(--panel2) 75%);background-size:200% 100%;animation:sk 1.3s infinite;border-radius:var(--rs)}
 @keyframes sk{to{background-position:-200% 0}}
+/* filtros e seleção */
+.fwrap{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px}
+.fscroll{display:flex;gap:8px;overflow-x:auto;padding-bottom:4px;margin-bottom:12px;scrollbar-width:none}
+.fscroll::-webkit-scrollbar{display:none}
+.chip.urg-atrasado.on{background:var(--redbg);border-color:var(--red);color:var(--red)}
+.chip.urg-hoje.on,.chip.urg-7dias.on{background:var(--amberbg);border-color:var(--amber);color:var(--amber)}
+.lrow.late{border-left:3px solid var(--red);border-radius:0 var(--rs) var(--rs) 0}
+.lrow.selon{border-color:var(--ac);background:var(--acbg)}
+.ckc{width:22px;height:22px;border-radius:8px;border:2px solid var(--tx3);flex-shrink:0;display:flex;align-items:center;justify-content:center;font-size:13px;color:#06251A;transition:all .15s}
+.lrow.selon .ckc{background:var(--ac);border-color:var(--ac)}
+.selbar{position:fixed;left:50%;transform:translateX(-50%) translateY(90px);bottom:88px;z-index:55;background:var(--panel);
+  border:1px solid var(--ac);border-radius:18px;box-shadow:var(--shadow);padding:12px 16px;display:flex;gap:12px;align-items:center;
+  transition:transform .28s cubic-bezier(.3,1.2,.4,1);max-width:94vw;flex-wrap:wrap;justify-content:center}
+.selbar.on{transform:translateX(-50%)}
+@media(min-width:768px){.selbar{bottom:26px}}
 /* auth */
 #auth{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px}
 #auth .card{width:100%;max-width:400px;animation:up .5s ease}
@@ -202,7 +217,8 @@ const fmtD = d => d ? new Date(d+'T12:00:00').toLocaleDateString('pt-BR',{day:'2
 const MESES = ['Janeiro','Fevereiro','Março','Abril','Maio','Junho','Julho','Agosto','Setembro','Outubro','Novembro','Dezembro'];
 const hoje = new Date();
 let S = { user:null, prof:null, membros:[], contas:[], cartoes:[], cats:[],
-          mes: new Date(hoje.getFullYear(), hoje.getMonth(), 1), view:'dash', escopo:'todos', chart1:null, chart2:null };
+          mes: new Date(hoje.getFullYear(), hoje.getMonth(), 1), view:'dash', escopo:'todos', chart1:null, chart2:null,
+          fUrg:'todos', fCats:new Set(), sel:new Set(), selMode:false };
 const comp = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-01`;
 const toast = m => { const t=$('toast'); t.textContent=m; t.classList.add('on'); setTimeout(()=>t.classList.remove('on'),2600); };
 const nomeMembro = id => id==null ? 'Conjunto' : (S.membros.find(m=>m.id===id)?.nome?.split(' ')[0] || '—');
@@ -343,7 +359,7 @@ async function vDash(){
       <div class="lval"><b>${fmt(tot)}</b></div></div>`;
   }
   $('dashBody').innerHTML = `<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(300px,1fr))">
-    <div class="card"><div class="spread" style="margin-bottom:12px"><h3>Próximos vencimentos</h3>
+    <div class="card"><div class="spread" style="margin-bottom:12px"><h3>Próximos vencimentos ${pend.filter(atrasado).length?`<span class="tag atrasado press" style="cursor:pointer;margin-left:6px" onclick="event.stopPropagation();S.fUrg='atrasado';go('lanc')">${pend.filter(atrasado).length} atrasados</span>`:''}</h3>
       <button class="btn ghost sm press" onclick="go('lanc')">ver tudo</button></div>
       <div class="grid" style="gap:9px">${prox.map(rowHtml).join('')||'<p class="small muted">Nada pendente. 🎉</p>'}</div></div>
     <div class="card"><h3 style="margin-bottom:12px">Faturas abertas</h3>
@@ -352,29 +368,101 @@ async function vDash(){
 function rowHtml(l){
   const c=cat(l.categoria_id), st=atrasado(l)?'atrasado':l.status;
   const cor = l.tipo==='entrada' ? 'var(--ac)' : (c?.cor||'#94A3B8');
-  return `<div class="lrow press" onclick='abrirLanc("${l.id}")'>
+  const on = S.sel.has(l.id);
+  return `<div class="lrow press ${st==='atrasado'?'late':''} ${on?'selon':''}" id="lr-${l.id}" onclick='rowClick("${l.id}")'>
+    ${S.selMode?`<div class="ckc">${on?'<i class="ti ti-check"></i>':''}</div>`:''}
     <div class="lico" style="background:${cor}22;color:${cor}"><i class="ti ${l.tipo==='entrada'?'ti-arrow-down-left':(c?.icone||metodoIco(l.metodo))}"></i></div>
-    <div class="mid"><b>${l.descricao}</b><span class="tiny">${fmtD(l.data_vencimento)} · ${nomeMembro(l.escopo_user_id)}${l.parcela_num?` · ${l.parcela_num}/${l.parcelas_total}`:''}${l.metodo==='credito'?' · cartão':''}</span></div>
+    <div class="mid"><b>${l.descricao}</b><span class="tiny">${fmtD(l.data_vencimento)} · ${c?.nome||'—'} · ${nomeMembro(l.escopo_user_id)}${l.parcela_num?` · ${l.parcela_num}/${l.parcelas_total}`:''}${l.metodo==='credito'?' · cartão':''}</span></div>
     <div class="lval"><b class="${l.tipo==='entrada'?'pos':''}">${l.tipo==='entrada'?'+':''}${fmt(valorDe(l))}</b><br>
     <span class="tag ${st}">${st==='aguardando'?'fechar valor':st}</span></div></div>`;
 }
+function rowClick(id){ if(S.selMode){ S.sel.has(id)?S.sel.delete(id):S.sel.add(id);
+  document.getElementById('lr-'+id)?.classList.toggle('selon');
+  const ck=document.querySelector('#lr-'+id+' .ckc'); if(ck) ck.innerHTML=S.sel.has(id)?'<i class="ti ti-check"></i>':'';
+  updateSelBar(); } else abrirLanc(id); }
 
 /* ================= LANÇAMENTOS ================= */
 let _lanc=[];
+const hojeStr = () => new Date().toISOString().slice(0,10);
+function urgOf(l){
+  if(l.status==='pago') return 'pago';
+  const h=hojeStr(), v=l.data_vencimento||'';
+  if(v && v<h) return 'atrasado';
+  if(l.status==='aguardando') return 'aguardando';
+  if(v===h) return 'hoje';
+  const lim=new Date(); lim.setDate(lim.getDate()+7);
+  if(v && v<=lim.toISOString().slice(0,10)) return '7dias';
+  return 'previsto';
+}
 async function vLanc(){
+  S.sel.clear(); S.selMode=false;
   $('main').innerHTML = `<div class="topbar"><h1>Lançamentos</h1>${mesBar('lanc')}</div>
-    <div class="spread" style="margin-bottom:14px;flex-wrap:wrap">${escopoChips('lanc')}
+    <div class="spread" style="margin-bottom:12px;flex-wrap:wrap">${escopoChips('lanc')}
     <div class="seg mini" style="min-width:200px"><button id="sgS" class="on" onclick="lancTab('saida')">Saídas</button><button id="sgE" onclick="lancTab('entrada')">Entradas</button></div></div>
-    <div class="grid" style="gap:9px" id="lancList">${'<div class="skel" style="height:64px"></div>'.repeat(5)}</div>`;
+    <div class="fwrap" id="urgChips"></div>
+    <div class="fscroll" id="catChips"></div>
+    <div class="grid" style="gap:9px" id="lancList">${'<div class="skel" style="height:64px"></div>'.repeat(5)}</div>
+    <div class="selbar" id="selbar"></div>`;
   _lanc = filtraEscopo(await lancDoMes()); lancTab(window._lt||'saida');
 }
+const URGS=[['todos','Todos','ti-list'],['atrasado','Atrasados','ti-alert-triangle'],['hoje','Vence hoje','ti-clock'],
+  ['7dias','Próx. 7 dias','ti-calendar-due'],['aguardando','Fechar valor','ti-progress'],['pendentes','Pendentes','ti-hourglass'],['pago','Pagos','ti-check']];
+function setUrg(u){ S.fUrg=u; lancTab(window._lt||'saida'); }
+function toggleCat(id){ S.fCats.has(id)?S.fCats.delete(id):S.fCats.add(id); lancTab(window._lt||'saida'); }
+function toggleSelMode(){ S.selMode=!S.selMode; if(!S.selMode) S.sel.clear(); lancTab(window._lt||'saida'); }
 function lancTab(t){ window._lt=t; if(!$('sgS')) return;
   $('sgS').classList.toggle('on',t==='saida'); $('sgE').classList.toggle('on',t==='entrada');
-  const rows=_lanc.filter(l=>l.tipo===t);
+  const base=_lanc.filter(l=>l.tipo===t);
+  const counts={}; base.forEach(l=>{const u=urgOf(l); counts[u]=(counts[u]||0)+1;
+    if(u!=='pago') counts.pendentes=(counts.pendentes||0)+1;});
+  $('urgChips').innerHTML = URGS.map(([v,l,ic])=>{
+    const n = v==='todos'?base.length:(counts[v]||0);
+    if(n===0 && v!=='todos' && S.fUrg!==v) return '';
+    return `<span class="chip urg-${v} ${S.fUrg===v?'on':''}" onclick="setUrg('${v}')"><i class="ti ${ic}"></i>${l}${n?` · ${n}`:''}</span>`;
+  }).join('') + `<span style="flex:1"></span><span class="chip ${S.selMode?'on':''}" onclick="toggleSelMode()"><i class="ti ti-checkbox"></i>${S.selMode?'Cancelar seleção':'Selecionar'}</span>`;
+  const catsT=S.cats.filter(c=>c.tipo===t && base.some(l=>l.categoria_id===c.id));
+  $('catChips').innerHTML = catsT.map(c=>`<span class="chip ${S.fCats.has(c.id)?'on':''}" style="${S.fCats.has(c.id)?'':'border-color:'+c.cor+'55;'}white-space:nowrap" onclick="toggleCat('${c.id}')"><span style="width:8px;height:8px;border-radius:99px;background:${c.cor}"></span>${c.nome}</span>`).join('')
+    + (S.fCats.size?`<span class="chip" onclick="S.fCats.clear();lancTab('${t}')"><i class="ti ti-x"></i>limpar</span>`:'');
+  let rows=base;
+  if(S.fUrg==='pendentes') rows=rows.filter(l=>l.status!=='pago');
+  else if(S.fUrg!=='todos') rows=rows.filter(l=>urgOf(l)===S.fUrg);
+  if(S.fCats.size) rows=rows.filter(l=>S.fCats.has(l.categoria_id));
+  const ordem={atrasado:0,hoje:1,'7dias':2,aguardando:3,previsto:4,pago:5};
+  rows=[...rows].sort((a,b)=>(ordem[urgOf(a)]-ordem[urgOf(b)])||((a.data_vencimento||'').localeCompare(b.data_vencimento||'')));
   const tot=rows.reduce((s,l)=>s+valorDe(l),0), pago=rows.filter(l=>l.status==='pago').reduce((s,l)=>s+(l.valor||0),0);
-  $('lancList').innerHTML = `<div class="card"><div class="spread"><span class="small muted">${rows.length} lançamentos · realizado ${fmt(pago)} de ${fmt(tot)}</span></div>
-    <div class="bar"><i style="width:${tot?Math.min(100,pago/tot*100):0}%"></i></div></div>`
-    + (rows.map(rowHtml).join('') || '<p class="muted small" style="padding:20px;text-align:center">Nenhum lançamento. Toque em + para adicionar.</p>');
+  $('lancList').innerHTML = `<div class="card"><div class="spread"><span class="small muted">${rows.length} lançamentos · ${fmt(tot)}${S.fUrg==='todos'&&!S.fCats.size?` · realizado ${fmt(pago)}`:''}</span></div>
+    ${S.fUrg==='todos'&&!S.fCats.size?`<div class="bar"><i style="width:${tot?Math.min(100,pago/tot*100):0}%"></i></div>`:''}</div>`
+    + (rows.map(rowHtml).join('') || '<p class="muted small" style="padding:20px;text-align:center">Nada por aqui com esses filtros.</p>');
+  updateSelBar();
+}
+function updateSelBar(){
+  const bar=$('selbar'); if(!bar) return;
+  if(!S.selMode || S.sel.size===0){ bar.classList.remove('on'); return; }
+  const rows=_lanc.filter(l=>S.sel.has(l.id));
+  const tot=rows.reduce((s,l)=>s+valorDe(l),0);
+  const pagaveis=rows.filter(l=>l.status==='previsto' && l.metodo!=='credito');
+  bar.innerHTML=`<span class="small"><b>${rows.length}</b> selecionados · <b style="color:var(--ac2)">${fmt(tot)}</b></span>
+    ${pagaveis.length?`<button class="btn sm press" onclick="pagarSel()"><i class="ti ti-check"></i>Pagar ${pagaveis.length}</button>`:''}
+    <button class="btn ghost sm press" onclick="selTudo()">Todos visíveis</button>
+    <button class="icbtn" onclick="toggleSelMode()"><i class="ti ti-x"></i></button>`;
+  bar.classList.add('on');
+}
+function selTudo(){ document.querySelectorAll('#lancList .lrow').forEach(el=>{
+  const id=el.id.replace('lr-',''); if(!S.sel.has(id)){ S.sel.add(id); el.classList.add('selon');
+  const ck=el.querySelector('.ckc'); if(ck) ck.innerHTML='<i class="ti ti-check"></i>'; }}); updateSelBar(); }
+async function pagarSel(){
+  const rows=_lanc.filter(l=>S.sel.has(l.id));
+  const ok=rows.filter(l=>l.status==='previsto' && l.metodo!=='credito');
+  const skipC=rows.filter(l=>l.metodo==='credito' && l.status!=='pago').length;
+  const skipA=rows.filter(l=>l.status==='aguardando').length;
+  if(!ok.length) return toast('Nada pagável na seleção');
+  const {error}=await sb.from('lancamentos').update({status:'pago',data_pagamento:hojeStr()}).in('id',ok.map(l=>l.id));
+  if(error) return toast(error.message);
+  let msg=ok.length+' pagos ✓';
+  if(skipC) msg+=` · ${skipC} de cartão (pague pela fatura)`;
+  if(skipA) msg+=` · ${skipA} aguardando valor real`;
+  toast(msg); S.sel.clear(); S.selMode=false;
+  _lanc = filtraEscopo(await lancDoMes()); lancTab(window._lt||'saida');
 }
 async function abrirLanc(id){
   const l=_lanc.find(x=>x.id===id) || (await sb.from('lancamentos').select('*').eq('id',id).single()).data;
