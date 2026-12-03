@@ -230,6 +230,20 @@ const valorDe=l=>l.valor??l.valor_previsto??0;
 const ehCaixa=l=>l.metodo!=='credito';
 const ehCategoria=l=>!l.eh_pagamento_fatura;
 const atrasado=l=>l.status!=='pago'&&l.data_vencimento&&l.data_vencimento<hojeStr();
+/* ---------- ENVELOPES SEMANAIS (helpers) ---------- */
+const ymd=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+const fimDoMes=m=>ymd(new Date(m.getFullYear(),m.getMonth()+1,0));
+const dt=s=>new Date(s+'T12:00:00');
+const fmtP=(a,b)=>a.slice(5,7)===b.slice(5,7)?`${+a.slice(8)} a ${+b.slice(8)}/${a.slice(5,7)}`:`${fmtD(a)} a ${fmtD(b)}`;
+async function envDoMes(m){
+  const {data:es,error}=await sb.from('envelopes_semana').select('*').gte('inicio',comp(m)).lte('inicio',fimDoMes(m)).order('inicio').order('nome');
+  if(error){console.warn('envelopes_semana:',error.message);return [];}
+  const ids=(es||[]).map(e=>e.id);let ls=[];
+  if(ids.length){const r=await sb.from('lancamentos').select('id,envelope_id,valor,valor_previsto,descricao,data_pagamento,status').in('envelope_id',ids);ls=r.data||[];}
+  return (es||[]).map(e=>{const itens=ls.filter(l=>l.envelope_id===e.id);const gasto=itens.reduce((s,l)=>s+Number(valorDe(l)),0);
+    return {...e,itens,gasto,resta:Number(e.valor)-gasto};});
+}
+const reservaEnv=es=>es.reduce((s,e)=>s+Math.max(0,e.resta),0);
 function urgOf(l){if(l.status==='pago')return'pago';if(atrasado(l))return'atrasado';
   if(l.status==='aguardando')return'aguardando';const v=l.data_vencimento||'';if(v===hojeStr())return'hoje';
   const lim=new Date();lim.setDate(lim.getDate()+7);if(v&&v<=lim.toISOString().slice(0,10))return'7dias';return'previsto';}
@@ -294,7 +308,7 @@ async function loadBase(){
 }
 
 /* ---------- CHROME (sidebar/header/bottom) ---------- */
-const NAVS=[['dash','◫','Início'],['bills','⇄','Contas'],['inc','↓','Entradas'],['card','▭','Cartão'],['ana','◔','Análise'],['goals','◎','Metas'],['cfg','⚙','Ajustes']];
+const NAVS=[['dash','◫','Início'],['bills','⇄','Contas'],['env','▤','Envelopes'],['inc','↓','Entradas'],['card','▭','Cartão'],['ana','◔','Análise'],['goals','◎','Metas'],['cfg','⚙','Ajustes']];
 function renderChrome(){
   $('sbAv').textContent=iniciais(S.prof.nome);$('sbNome').textContent=S.prof.nome||'';$('sbMail').textContent=S.prof.email||'';
   renderNav();renderHeader();
@@ -303,7 +317,7 @@ function renderNav(badge){
   $('sideNav').innerHTML=NAVS.map(([v,ic,l])=>`<button class="navb ${S.view===v?'on':''}" onclick="go('${v}')">
     <span style="width:20px;display:grid;place-items:center;flex:none;font-size:15px">${ic}</span><span style="flex:1">${l}</span>
     ${v==='bills'&&badge?`<span class="mono" style="font-size:10.5px;font-weight:700;padding:2px 7px;border-radius:999px;background:rgba(255,107,107,.16);color:#FF8F8F">${badge}</span>`:''}</button>`).join('');
-  const mob=[['dash','◫','Início'],['bills','⇄','Contas'],['card','▭','Cartão'],['ana','◔','Análise'],['cfg','⚙','Ajustes']];
+  const mob=[['dash','◫','Início'],['bills','⇄','Contas'],['env','▤','Envelopes'],['card','▭','Cartão'],['ana','◔','Análise'],['cfg','⚙','Ajustes']];
   $('botNav').innerHTML=mob.map(([v,ic,l])=>`<button class="${S.view===v?'on':''}" onclick="go('${v}')"><i>${ic}</i>${l}</button>`).join('');
 }
 function renderHeader(){
@@ -316,7 +330,7 @@ function renderHeader(){
 function togglePriv(){S.priv=!S.priv;renderHeader();go(S.view);}
 function mudaMes(d){S.mes=new Date(S.mes.getFullYear(),S.mes.getMonth()+d,1);renderHeader();go(S.view);}
 function go(v){S.view=v;renderNav(window._badge);renderHeader();
-  ({dash:vDash,bills:vBills,inc:vInc,card:vCard,ana:vAna,goals:vGoals,cfg:vCfg})[v]();
+  ({dash:vDash,bills:vBills,env:vEnv,inc:vInc,card:vCard,ana:vAna,goals:vGoals,cfg:vCfg})[v]();
   window.scrollTo({top:0});}
 function filtraEscopo(rows){
   if(S.escopo==='todos')return rows;
@@ -377,7 +391,8 @@ function lancRow(l){
         ${l._arr?`<span class="pill tag-a">de ${mesDe(l)}</span>`:''}
         ${c?`<span class="pill">${c.nome}</span>`:''}
         ${l.parcela_num?`<span class="pill">${l.parcela_num}/${l.parcelas_total}</span>`:''}
-        ${l.metodo==='credito'?`<span class="pill tag-v">cartão</span>`:''}</span></span>
+        ${l.metodo==='credito'?`<span class="pill tag-v">cartão</span>`:''}
+        ${l.envelope_id?`<span class="pill tag-g">envelope</span>`:''}</span></span>
     <span style="text-align:right;flex:none">
       <span class="mono" style="display:block;font-weight:700;font-size:15px;${l.tipo==='entrada'?'color:#3DDC97':''}">${l.tipo==='entrada'?'+':''}${fmt(valorDe(l))}</span>
       <span style="display:block;font-size:11px;margin-top:2px">${statusLabel(l)}</span></span></div>`;
@@ -397,12 +412,14 @@ async function vDash(){
   const cxf=filtraEscopo(cx||[]);
   const eR=cxf.filter(l=>l.tipo==='entrada').reduce((s,l)=>s+(l.valor||0),0);
   const sR=cxf.filter(l=>l.tipo==='saida'&&ehCaixa(l)).reduce((s,l)=>s+(l.valor||0),0);
-  const saldo=eP-sP;
+  const envs=(S.escopo==='todos'||S.escopo==='conjunto')?await envDoMes(S.mes):[];
+  const resEnv=reservaEnv(envs);
+  const saldo=eP-sP-resEnv;
   $('sbSaldo').textContent=fmt(saldo);$('sbSaldo').style.color=saldo>=0?'#3DDC97':'#FF8F8F';
   $('kpis').innerHTML=
     kpiCard(0,'Entradas','↓','tag-g',fmt(eR),'color:#3DDC97',`caíram no mês · previsto ${fmt(eP)}`,eP?eR/eP*100:0,'#3DDC97')+
     kpiCard(1,'Saídas do caixa','↑','tag-b',fmt(sR),'',`pagas no mês · previsto ${fmt(sP)}`,sP?sR/sP*100:0,'#5AA9FF')+
-    kpiCard(2,'Sobra prevista','∿',saldo>=0?'tag-g':'tag-a',fmt(saldo),saldo>=0?'color:#3DDC97':'color:#FF8F8F','entradas − saídas',null)+
+    kpiCard(2,'Sobra prevista','∿',saldo>=0?'tag-g':'tag-a',fmt(saldo),saldo>=0?'color:#3DDC97':'color:#FF8F8F',resEnv?`entradas − saídas − ${fmt(resEnv)} nos envelopes`:'entradas − saídas',null)+
     kpiCard(3,'No cartão este mês','▭','tag-v',fmt(saiCart.reduce((s,l)=>s+valorDe(l),0)),'color:#C4B0FF',`${saiCart.length} itens em fatura`,null);
   // alertas
   const atras=rows.filter(l=>l.tipo==='saida'&&atrasado(l));
@@ -415,6 +432,10 @@ async function vDash(){
   if(aguard.length)al+=`<button class="rowi" style="border-color:rgba(255,194,77,.3);background:rgba(255,194,77,.06);width:100%" onclick="S.fUrg='aguardando';go('bills')">
     <span style="font-size:17px;flex:none">◔</span><span style="flex:1;min-width:0;text-align:left"><span style="display:block;font-weight:600;font-size:13.5px;margin-bottom:3px;color:#FFC24D">${aguard.length} conta${aguard.length>1?'s':''} para fechar o valor</span>
     <span class="sub">Contas variáveis esperando o valor real do mês</span></span></button>`;
+  const hj=hojeStr(),envHoje=envs.filter(e=>e.inicio<=hj&&e.fim>=hj);
+  if(envHoje.length)al+=`<button class="rowi" style="border-color:rgba(61,220,151,.28);background:rgba(61,220,151,.06);width:100%" onclick="go('env')">
+    <span style="font-size:17px;flex:none">▤</span><span style="flex:1;min-width:0;text-align:left"><span style="display:block;font-weight:600;font-size:13.5px;margin-bottom:3px;color:#3DDC97">Envelopes desta semana</span>
+    <span class="sub">${envHoje.map(e=>`${e.nome}: ${e.resta<0?'estourou '+fmt(-e.resta):'resta '+fmt(e.resta)}`).join(' · ')}</span></span></button>`;
   $('alerts').innerHTML=al?`<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px">${al}</div>`:'';
   // gráfico 6 meses (CSS) + donut
   const ini6=new Date(S.mes.getFullYear(),S.mes.getMonth()-5,1);
@@ -501,7 +522,8 @@ async function delLanc(id){if(!confirm('Excluir este lançamento?'))return;
   await sb.from('lancamentos').delete().eq('id',id);closeModal();toast('Excluído');go(S.view);}
 
 /* ================= NOVO LANÇAMENTO (typeTabs do protótipo) ================= */
-function quickAdd(pre){
+function quickAdd(pre,opts){opts=opts||{};
+  window._qEnv=null;window._qPay=undefined;window._envCache=null;window._qEnvCand=null;
   openModal(`
   <div class="seg" style="margin-bottom:20px;border-radius:15px">
     <button id="qtS" style="flex:1;padding:10px 6px" onclick="qaTab('saida')">Conta a pagar</button>
@@ -509,8 +531,8 @@ function quickAdd(pre){
     <button id="qtC" style="flex:1;padding:10px 6px" onclick="qaTab('cartao')">Compra no cartão</button></div>
   <div class="field"><label>Descrição</label><input id="qDesc" placeholder="ex.: Energia, Mercado, Salário…"></div>
   <div class="grid2">
-    <div class="field"><label>Valor (R$)</label><input id="qVal" type="number" step="0.01" inputmode="decimal" class="mono" placeholder="0,00"></div>
-    <div class="field"><label>Data</label><input id="qData" type="date" value="${hojeStr()}"></div></div>
+    <div class="field"><label>Valor (R$)</label><input id="qVal" type="number" step="0.01" inputmode="decimal" class="mono" placeholder="0,00" oninput="qaEnvAviso()"></div>
+    <div class="field"><label>Data</label><input id="qData" type="date" value="${hojeStr()}" onchange="qaEnv()"></div></div>
   <div id="qNatBox">
     <div class="field"><label>Como essa conta se comporta?</label><select id="qNat" onchange="qaNat()">
       <option value="unica">Única — só neste mês</option>
@@ -524,7 +546,8 @@ function quickAdd(pre){
   </div>
   <div class="grid2">
     <div class="field" id="qMetBox"><label>Método</label><select id="qMet"><option value="pix">PIX</option><option value="debito">Débito</option><option value="credito">Crédito (vai pra fatura)</option></select></div>
-    <div class="field"><label>Categoria</label><select id="qCat"></select></div></div>
+    <div class="field"><label>Categoria</label><select id="qCat" onchange="qaEnv()"></select></div></div>
+  <div id="qEnvBox"></div>
   <div class="grid2" id="qCartBox" style="display:none">
     <div class="field"><label>Cartão</label><select id="qCart">${S.cartoes.map(c=>`<option value="${c.id}">${c.nome}</option>`).join('')}</select></div>
     <div class="field"><label>Parcelas</label><select id="qParc" class="mono">${Array.from({length:24},(_,i)=>`<option value="${i+1}">${i+1}x</option>`).join('')}</select></div></div>
@@ -535,11 +558,15 @@ function quickAdd(pre){
   <button class="btn" id="qGo" style="width:100%" onclick="qaSalvar()">Salvar</button>
   <p class="sub" style="text-align:center;margin:14px 0 0;line-height:1.6">Fixas, recorrentes e variáveis viram <b style="color:#C7D3DE">compromissos</b>: o app lança sozinho todos os meses.</p>`,
   {title:'Novo lançamento'});
-  qaTab(pre||'saida');
+  qaTab(pre||'saida',true);
+  if(opts.cat)$('qCat').value=opts.cat;
+  if(opts.data)$('qData').value=opts.data;
+  qaEnv();
 }
-function qaTab(t){window._qt=t;
+function qaTab(t,semEnv){window._qt=t;const catAnt=$('qCat').value;
   $('qtS').className=t==='saida'?'on':'';$('qtE').className=t==='entrada'?'on':'';$('qtC').className=t==='cartao'?'onp':'';
   $('qCat').innerHTML=S.cats.filter(c=>c.tipo===(t==='entrada'?'entrada':'saida')).map(c=>`<option value="${c.id}">${c.nome}</option>`).join('');
+  if(catAnt&&S.cats.some(c=>c.id===catAnt&&c.tipo===(t==='entrada'?'entrada':'saida')))$('qCat').value=catAnt;
   $('qNatBox').style.display=t==='cartao'?'none':'block';
   $('qMetBox').style.display=t==='saida'?'block':'none';
   $('qCartBox').style.display=t==='cartao'?'grid':'none';
@@ -548,6 +575,45 @@ function qaTab(t){window._qt=t;
   $('qGo').className=t==='cartao'?'btn violet':'btn';
   $('qGo').style.width='100%';
   qaNat();
+  if(!semEnv)qaEnv();
+}
+/* escolher: sai do envelope (débito) ou vai pro cartão */
+async function qaEnv(){
+  const box=$('qEnvBox');if(!box)return;
+  const t=window._qt,d=$('qData').value,catId=$('qCat').value;
+  let e=null;
+  if(t!=='entrada'&&d){
+    const mk=d.slice(0,7);
+    if(!window._envCache||window._envCache.k!==mk)window._envCache={k:mk,es:await envDoMes(dt(d))};
+    e=window._envCache.es.find(x=>x.categoria_id===catId&&x.inicio<=d&&x.fim>=d)||null;
+  }
+  window._qEnvCand=e;
+  const modo=!e?null:(t==='cartao'?'cartao':(window._qPay==='outro'?'outro':'env'));
+  window._qEnv=modo==='env'?e.id:null;
+  box.innerHTML=e?`<div class="field"><label>Pagar com</label>
+    <div class="seg"><button class="${modo==='env'?'on':''}" style="flex:1" onclick="qaPay('env')">Envelope · resta ${fmt(e.resta)}</button>
+    <button class="${modo==='cartao'?'onp':''}" style="flex:1" onclick="qaPay('cartao')">Cartão</button>
+    <button class="${modo==='outro'?'on':''}" onclick="qaPay('outro')">Outro</button></div>
+    <p class="sub" id="qEnvMsg" style="margin:8px 0 0;line-height:1.5"></p></div>`:'';
+  const envOn=modo==='env';
+  $('qNatBox').style.display=(t==='cartao'||envOn)?'none':'block';
+  $('qMetBox').style.display=(t==='saida'&&!envOn)?'block':'none';
+  if(!envOn)qaNat();else $('qPagoBox').style.display='none';
+  qaEnvAviso();
+}
+function qaEnvAviso(){
+  const e=window._qEnvCand,m=$('qEnvMsg');if(!e||!m)return;
+  const v=parseFloat($('qVal').value)||0;
+  if(window._qt==='cartao'){m.textContent='Vai para a fatura e não mexe no envelope.';return;}
+  if(!window._qEnv){m.textContent='Lançamento comum, fora do envelope.';return;}
+  const depois=e.resta-v;
+  m.innerHTML=`Sai do envelope <b style="color:#C7D3DE">${e.nome} (${fmtP(e.inicio,e.fim)})</b> como pago no débito.`+
+    (v?(depois<0?` <span style="color:#FF8F8F">Estoura em ${fmt(-depois)}.</span>`:` Depois dessa compra restam ${fmt(depois)}.`):'');
+}
+function qaPay(m){window._qPay=m;
+  if(m==='cartao'&&window._qt!=='cartao')qaTab('cartao');
+  else if(m!=='cartao'&&window._qt==='cartao')qaTab('saida');
+  else qaEnv();
 }
 function qaNat(){if(window._qt==='cartao')return;
   const n=$('qNat').value;
@@ -560,6 +626,14 @@ async function qaSalvar(){
   const t=window._qt,desc=$('qDesc').value.trim(),v=parseFloat($('qVal').value),d=$('qData').value;
   const esc=$('qEsc').value||null,catId=$('qCat').value||null;
   if(!desc)return toast('Dê uma descrição');
+  if(t==='saida'&&window._qEnv){
+    if(isNaN(v))return toast('Informe o valor');
+    const {error}=await sb.from('lancamentos').insert({household_id:S.prof.household_id,tipo:'saida',descricao:desc,
+      valor:v,valor_previsto:v,competencia:d.slice(0,8)+'01',data_vencimento:d,data_pagamento:d,status:'pago',metodo:'debito',
+      conta_id:$('qConta')?.value||null,categoria_id:catId,escopo_user_id:esc,criado_por:S.user.id,envelope_id:window._qEnv});
+    if(error)return toast(error.message);
+    closeModal();toast('Saiu do envelope ✓');go(S.view);return;
+  }
   if(t==='cartao'){
     if(!S.cartoes.length)return toast('Cadastre um cartão em Ajustes');
     if(isNaN(v))return toast('Informe o valor');
@@ -589,6 +663,99 @@ async function qaSalvar(){
     await sb.rpc('gerar_lancamentos_mes',{p_mes:comp(S.mes)});
   }
   closeModal();toast('Salvo ✓');go(S.view);
+}
+
+/* ================= ENVELOPES SEMANAIS ================= */
+async function vEnv(){
+  $('main').innerHTML=`<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><h2 class="h2" style="flex:1">Envelopes de ${MESES[S.mes.getMonth()]}</h2>
+    <button class="btn ghost sm" onclick="formSemanas()">↻ Criar semanas</button><button class="btn sm" onclick="formEnvelope()">+ Envelope</button></div>
+    <p class="sub" style="margin:6px 0 18px;line-height:1.6">Dinheiro separado no débito para cada semana. Ao lançar uma compra nessas categorias, você escolhe se sai do envelope ou vai para o cartão.</p>
+    <div id="envBox"><div class="skel" style="height:160px"></div></div>`;
+  const es=await envDoMes(S.mes);window._envs=es;
+  if(!es.length){$('envBox').innerHTML=`<div class="pcard"><p class="sub" style="margin:0 0 14px">Nenhum envelope em ${MESES[S.mes.getMonth()]}.</p><button class="btn sm" onclick="formSemanas()">Criar envelopes semanais</button></div>`;return;}
+  const tot=es.reduce((s,e)=>s+Number(e.valor),0),gas=es.reduce((s,e)=>s+e.gasto,0),res=reservaEnv(es),hj=hojeStr();
+  const grupos={};es.forEach(e=>{(grupos[e.inicio+'|'+e.fim]=grupos[e.inicio+'|'+e.fim]||[]).push(e);});
+  $('envBox').innerHTML=`<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(215px,1fr));gap:14px;margin-bottom:16px">
+    ${kpiCard(0,'Separado no mês','▤','tag-g',fmt(tot),'',`${es.length} envelope${es.length>1?'s':''}`,null)}
+    ${kpiCard(1,'Já saiu','↑','tag-b',fmt(gas),'',`${tot?Math.round(gas/tot*100):0}% do separado`,tot?gas/tot*100:0,'#5AA9FF')}
+    ${kpiCard(2,'Ainda reservado','◎','tag-v',fmt(res),'color:#C4B0FF','já descontado da sobra prevista',null)}</div>
+  <div class="gridc">${Object.entries(grupos).sort((a,b)=>a[0].localeCompare(b[0])).map(([k,g])=>{
+    const [i,f]=k.split('|'),atual=i<=hj&&f>=hj,passou=f<hj,resto=g.reduce((s,e)=>s+e.resta,0);
+    return `<div class="pcard" style="${atual?'border-color:rgba(61,220,151,.45)':''}${passou?';opacity:.75':''}">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:14px">
+        <h3 class="h3" style="margin:0">${fmtP(i,f)} ${atual?'<span class="pill tag-g">esta semana</span>':passou?'<span class="pill">encerrada</span>':''}</h3>
+        <span class="mono" style="font-size:12.5px;color:${resto<0?'#FF8F8F':'#8A9AAB'}">${resto<0?'−':''}${fmt(Math.abs(resto))}</span></div>
+      <div style="display:flex;flex-direction:column;gap:8px">${g.map(e=>{const p=Number(e.valor)?Math.min(100,e.gasto/e.valor*100):100;
+        const cor=e.resta<0?'#FF6B6B':p>=85?'#FFC24D':'#3DDC97',c=cat(e.categoria_id);
+        return `<div class="rowi" style="flex-direction:column;align-items:stretch;gap:9px" onclick="abrirEnv('${e.id}')">
+          <span style="display:flex;align-items:center;gap:8px"><b style="flex:1;font-size:14px" class="ell">${e.nome}</b>${c?`<span class="pill">${c.nome}</span>`:''}</span>
+          <div class="bar"><i style="width:${p}%;background:${cor}"></i></div>
+          <span style="display:flex;justify-content:space-between;font-size:12px"><span class="mono" style="color:#8A9AAB">${fmt(e.gasto)} de ${fmt(e.valor)}</span>
+          <span class="mono" style="font-weight:700;color:${cor}">${e.resta<0?'estourou '+fmt(-e.resta):'resta '+fmt(e.resta)}</span></span></div>`;}).join('')}</div></div>`;}).join('')}</div>`;
+}
+function abrirEnv(id){
+  const e=(window._envs||[]).find(x=>x.id===id);if(!e)return;
+  openModal(`<div class="grid2" style="margin-bottom:16px">
+    <div style="padding:13px;border-radius:15px;background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.06)"><div class="sub">Já saiu</div><b class="mono" style="font-size:16px">${fmt(e.gasto)}</b></div>
+    <div style="padding:13px;border-radius:15px;background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.06)"><div class="sub">${e.resta<0?'Estourou':'Resta'}</div><b class="mono" style="font-size:16px;color:${e.resta<0?'#FF8F8F':'#3DDC97'}">${fmt(Math.abs(e.resta))}</b></div></div>
+  <button class="btn" style="width:100%;margin-bottom:16px" onclick="closeModal();quickAdd('saida',{cat:'${e.categoria_id||''}',data:'${hojeStr()>=e.inicio&&hojeStr()<=e.fim?hojeStr():e.inicio}'})">+ Lançar gasto neste envelope</button>
+  <div style="display:flex;flex-direction:column;gap:6px;margin-bottom:18px">${e.itens.map(l=>`<div class="rowi" style="padding:10px 13px" onclick="closeModal();abrirLanc('${l.id}')">
+    <span style="flex:1;min-width:0" class="ell">${l.descricao}</span><span class="sub">${fmtD(l.data_pagamento)}</span><b class="mono" style="font-size:13px">${fmt(valorDe(l))}</b></div>`).join('')||'<p class="sub" style="margin:0">Nenhum gasto ainda.</p>'}</div>
+  <div class="grid2"><div class="field"><label>Nome</label><input id="eNome" value="${(e.nome||'').replace(/"/g,'&quot;')}"></div>
+    <div class="field"><label>Valor separado (R$)</label><input id="eVal" type="number" step="0.01" inputmode="decimal" class="mono" value="${e.valor}"></div></div>
+  <div style="display:flex;gap:9px"><button class="btn" style="flex:1" onclick="salvarEnvelope('${e.id}')">Salvar</button>
+    <button class="btn danger sm" onclick="delEnvelope('${e.id}')">Excluir</button></div>`,{title:`${e.nome} · ${fmtP(e.inicio,e.fim)}`});
+}
+function formEnvelope(){
+  const ini=comp(S.mes),fim=fimDoMes(S.mes);
+  openModal(`<div class="grid2"><div class="field"><label>Nome</label><input id="eNome" placeholder="ex.: Comida, Uber, Farmácia"></div>
+    <div class="field"><label>Categoria</label><select id="eCat">${S.cats.filter(c=>c.tipo==='saida').map(c=>`<option value="${c.id}">${c.nome}</option>`).join('')}</select></div></div>
+  <div class="grid2"><div class="field"><label>De</label><input id="eIni" type="date" value="${ini}"></div><div class="field"><label>Até</label><input id="eFim" type="date" value="${fim}"></div></div>
+  <div class="field"><label>Valor separado (R$)</label><input id="eVal" type="number" step="0.01" inputmode="decimal" class="mono"></div>
+  <button class="btn" style="width:100%" onclick="salvarEnvelope()">Criar envelope</button>`,{title:'Novo envelope'});
+}
+async function salvarEnvelope(id){
+  const v=parseFloat($('eVal').value),nome=$('eNome').value.trim();
+  if(!nome||isNaN(v))return toast('Preencha nome e valor');
+  const b=id?{nome,valor:v}:{household_id:S.prof.household_id,nome,valor:v,categoria_id:$('eCat').value||null,inicio:$('eIni').value,fim:$('eFim').value};
+  if(!id&&(!b.inicio||!b.fim||b.fim<b.inicio))return toast('Confira as datas');
+  const {error}=id?await sb.from('envelopes_semana').update(b).eq('id',id):await sb.from('envelopes_semana').insert(b);
+  if(error)return toast(error.message);closeModal();toast('Envelope salvo ✓');go('env');
+}
+async function delEnvelope(id){if(!confirm('Excluir este envelope? Os gastos lançados continuam, só saem do envelope.'))return;
+  const {error}=await sb.from('envelopes_semana').delete().eq('id',id);if(error)return toast(error.message);closeModal();go('env');}
+function semanasDe(ini,fim){const out=[];let c=dt(ini);const F=dt(fim);
+  while(c<=F){const e=new Date(c);e.setDate(e.getDate()+(7-e.getDay())%7);const end=e>F?F:e;
+    out.push({i:ymd(c),f:ymd(end),dias:Math.round((end-c)/864e5)+1});c=new Date(end);c.setDate(c.getDate()+1);}
+  return out;}
+function formSemanas(){
+  const ini=comp(S.mes),fim=fimDoMes(S.mes),hj=hojeStr(),de=hj>ini&&hj<=fim?hj:ini;
+  const catS=S.cats.filter(c=>c.tipo==='saida'),achar=r=>catS.find(c=>r.test(c.nome))?.id||catS[0]?.id||'';
+  const pad=[['Comida',achar(/aliment|comida|mercado/i),250],['Uber',achar(/transp|uber/i),90],['','','']];
+  openModal(`<p class="sub" style="margin:0 0 14px;line-height:1.6">Cria um envelope por semana (segunda a domingo) até o fim de ${MESES[S.mes.getMonth()]}. Semanas incompletas recebem valor proporcional aos dias.</p>
+  ${pad.map((p,i)=>`<div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) 110px;gap:8px">
+    <div class="field"><label>${i?'':'Nome'}</label><input id="sN${i}" value="${p[0]}" placeholder="opcional"></div>
+    <div class="field"><label>${i?'':'Categoria'}</label><select id="sC${i}">${catS.map(c=>`<option value="${c.id}" ${c.id===p[1]?'selected':''}>${c.nome}</option>`).join('')}</select></div>
+    <div class="field"><label>${i?'':'Por semana'}</label><input id="sV${i}" type="number" step="5" class="mono" value="${p[2]}" oninput="prevSemanas()"></div></div>`).join('')}
+  <div class="field"><label>Começar em</label><input id="sIni" type="date" value="${de}" min="${ini}" max="${fim}" onchange="prevSemanas()" style="max-width:180px"></div>
+  <div id="sPrev" class="sub" style="margin-bottom:14px;line-height:1.7"></div>
+  <button class="btn" style="width:100%" onclick="criarSemanas()">Criar envelopes</button>`,{title:'Envelopes semanais'});
+  prevSemanas();
+}
+function linhasSemanas(){const ws=semanasDe($('sIni').value,fimDoMes(S.mes)),rows=[];
+  for(let i=0;i<3;i++){const n=$('sN'+i).value.trim(),v=parseFloat($('sV'+i).value);if(!n||!(v>0))continue;
+    ws.forEach(w=>rows.push({household_id:S.prof.household_id,nome:n,categoria_id:$('sC'+i).value||null,inicio:w.i,fim:w.f,valor:Math.round(v*Math.min(w.dias,7)/7)}));}
+  return rows;}
+function prevSemanas(){const rows=linhasSemanas(),ws=[...new Set(rows.map(r=>r.inicio+'|'+r.fim))];
+  $('sPrev').innerHTML=rows.length?`${ws.length} semanas · total <b class="mono" style="color:#E8EEF4">${fmt(rows.reduce((s,r)=>s+r.valor,0))}</b><br>`+
+    ws.map(k=>{const [i,f]=k.split('|');return `${fmtP(i,f)}: `+rows.filter(r=>r.inicio===i).map(r=>`${r.nome} ${fmt(r.valor)}`).join(' · ');}).join('<br>'):'Preencha ao menos um envelope.';}
+async function criarSemanas(){
+  const rows=linhasSemanas();if(!rows.length)return toast('Preencha ao menos um envelope');
+  const {data:ex}=await sb.from('envelopes_semana').select('nome,inicio').gte('inicio',comp(S.mes)).lte('inicio',fimDoMes(S.mes));
+  const novos=rows.filter(r=>!(ex||[]).some(x=>x.nome===r.nome&&x.inicio===r.inicio));
+  if(!novos.length)return toast('Esses envelopes já existem');
+  const {error}=await sb.from('envelopes_semana').insert(novos);if(error)return toast(error.message);
+  closeModal();toast(novos.length+' envelopes criados ✓');go('env');
 }
 
 /* ================= CONTAS (bills) ================= */
